@@ -119,8 +119,7 @@ tasks {
         }
     }
     runServer {
-        minecraftVersion("1.21.4")
-
+        minecraftVersion("1.21.5")
     }
     shadowJar {
         relocate("org.bstats", "com.github.devcyntrix.deathchest.metrics")

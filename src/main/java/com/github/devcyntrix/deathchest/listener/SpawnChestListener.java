@@ -9,6 +9,13 @@ import com.github.devcyntrix.deathchest.config.DeathChestConfig;
 import com.github.devcyntrix.deathchest.config.NoExpirationPermission;
 import com.github.devcyntrix.deathchest.config.ThiefProtectionOptions;
 import com.github.devcyntrix.deathchest.controller.LastSafeLocationController;
+import com.github.devcyntrix.deathchest.support.protection.WorldGuardDeathChestFlag;
+import com.sk89q.worldedit.bukkit.BukkitAdapter;
+import com.sk89q.worldguard.WorldGuard;
+import com.sk89q.worldguard.protection.managers.RegionManager;
+import com.sk89q.worldguard.protection.regions.ProtectedRegion;
+import com.sk89q.worldguard.protection.regions.RegionContainer;
+import com.sk89q.worldguard.protection.regions.RegionType;
 import me.clip.placeholderapi.PlaceholderAPI;
 import org.apache.commons.text.StringSubstitutor;
 import org.bukkit.Bukkit;
@@ -23,9 +30,11 @@ import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.logging.Level;
 import java.util.stream.Collectors;
 
 /**
@@ -117,37 +126,100 @@ public class SpawnChestListener implements Listener {
             plugin.debug(1, "The chest will expire at " + new Date(expireAt));
         }
 
-        LastSafeLocationController controller = plugin.getLastSafeLocationController();
-        controller.updatePosition(player);
-        Location lastSafePos = controller.getPosition(player);
-
-        if (lastSafePos == null) {
-            lastSafePos = player.getLocation().getBlock().getLocation().clone();
-        } else if (player.getLocation().distanceSquared(lastSafePos) >= 20 * 20) {
-            // Spawn the chest near to the player death location if the safe position distance is higher than 20 Blocks
-            lastSafePos = player.getLocation().getBlock().getLocation().clone();
-            int it = 0;
-            while (lastSafePos.getBlock().isEmpty() && lastSafePos.getBlockY() >= world.getMinHeight() && it <= 20) {
-                lastSafePos = lastSafePos.subtract(0, 1, 0);
-                it++;
+        World overworld = Bukkit.getWorlds().get(0);
+        ProtectedRegion graveyardRegion = null;
+        if (overworld != null){
+            Plugin worldGuard = Bukkit.getPluginManager().getPlugin("WorldGuard");
+            if (worldGuard != null) {
+                RegionContainer container = WorldGuard.getInstance().getPlatform().getRegionContainer();
+                RegionManager regions = container.get(BukkitAdapter.adapt(overworld));
+                if (regions != null) {
+                    graveyardRegion = regions.getRegion("deathchestgraveyard");
+                }
             }
-            if (!lastSafePos.getBlock().isEmpty())
-                lastSafePos.add(0, 1, 0); // Spawn the chest on top of the highest block
         }
 
-        // Clip the chest spawn to the world heights
-        lastSafePos.setY(Math.min(Math.max(lastSafePos.getBlockY(), world.getMinHeight()), world.getMaxHeight() - 1)); // -1 because the max height is exclusive
+        Location graveyardLocation = null;
+        if (graveyardRegion != null)
+        {
+            List<Location> possibleLocations = new ArrayList<>();
+            if (graveyardRegion.getType() == RegionType.CUBOID)
+            {
+                //plugin.getLogger().log(Level.INFO, "Graveyard region found!");
+
+                Location min = BukkitAdapter.adapt(overworld, graveyardRegion.getMinimumPoint());
+                Location max = BukkitAdapter.adapt(overworld, graveyardRegion.getMaximumPoint());
+
+                for (int x = min.getBlockX(); x <= max.getBlockX(); x++) {
+                    for (int y = min.getBlockY(); y <= max.getBlockY(); y++) {
+                        for (int z = min.getBlockZ(); z <= max.getBlockZ(); z++) {
+                            Location loc = new Location(overworld, x, y, z);
+                            if (!loc.getBlock().isEmpty() && loc.getBlock().getType() == Material.matchMaterial("minecraft:podzol"))
+                            {
+                                // plugin.getLogger().log(Level.INFO, "Found podzol @" + loc.getX() + " " + loc.getY() + " " + loc.getZ());
+
+                                loc.setY(loc.getY() + 1);
+                                if (loc.getBlock().isEmpty()) {
+                                    possibleLocations.add(loc);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                plugin.getLogger().log(Level.WARNING, "Graveyard region found, but is not cuboid! Can't use this one...");
+            }
+
+            if (!possibleLocations.isEmpty())
+            {
+                Random randomizer = new Random();
+                graveyardLocation = possibleLocations.get(randomizer.nextInt(possibleLocations.size()));
+            }
+        }
+
+        if (graveyardLocation != null)
+        {
+            plugin.getLogger().log(Level.INFO, "Found empty grave! @" + graveyardLocation.getX() + " " + graveyardLocation.getY() + " " + graveyardLocation.getZ());
+        }
+        else // fallback to normal placement where player died
+        {
+            LastSafeLocationController controller = plugin.getLastSafeLocationController();
+            controller.updatePosition(player);
+            Location lastSafePos = controller.getPosition(player);
+
+            if (lastSafePos == null) {
+                lastSafePos = player.getLocation().getBlock().getLocation().clone();
+            } else if (player.getLocation().distanceSquared(lastSafePos) >= 20 * 20) {
+                // Spawn the chest near to the player death location if the safe position distance is higher than 20 Blocks
+                lastSafePos = player.getLocation().getBlock().getLocation().clone();
+                int it = 0;
+                while (lastSafePos.getBlock().isEmpty() && lastSafePos.getBlockY() >= world.getMinHeight() && it <= 20) {
+                    lastSafePos = lastSafePos.subtract(0, 1, 0);
+                    it++;
+                }
+                if (!lastSafePos.getBlock().isEmpty())
+                    lastSafePos.add(0, 1, 0); // Spawn the chest on top of the highest block
+            }
+
+            // Clip the chest spawn to the world heights
+            lastSafePos.setY(Math.min(Math.max(lastSafePos.getBlockY(), world.getMinHeight()), world.getMaxHeight() - 1)); // -1 because the max height is exclusive
+
+            graveyardLocation = lastSafePos;
+        }
+
 
         plugin.debug(1, "Checking protection service...");
-        boolean build = plugin.getProtectionService().canBuild(player, lastSafePos, Material.CHEST);
+        boolean build = plugin.getProtectionService().canBuild(player, graveyardLocation, Material.CHEST);
         if (!build)
             return;
 
         ChangeDeathMessageOptions changeDeathMessageOptions = config.changeDeathMessageOptions();
         if (changeDeathMessageOptions.enabled()) {
             plugin.debug(1, "Changing death message...");
-            if (changeDeathMessageOptions.message() != null && lastSafePos.getWorld() != null) {
-                StringSubstitutor substitution = new StringSubstitutor(Map.of("x", lastSafePos.getBlockX(), "y", lastSafePos.getBlockY(), "z", lastSafePos.getBlockZ(), "world", lastSafePos.getWorld().getName(), "player_name", player.getName(), "player_display_name", player.getDisplayName()));
+            if (changeDeathMessageOptions.message() != null && graveyardLocation.getWorld() != null) {
+                StringSubstitutor substitution = new StringSubstitutor(Map.of("x", graveyardLocation.getBlockX(), "y", graveyardLocation.getBlockY(), "z", graveyardLocation.getBlockZ(), "world", graveyardLocation.getWorld().getName(), "player_name", player.getName(), "player_display_name", player.getDisplayName()));
 
                 event.setDeathMessage(Arrays.stream(changeDeathMessageOptions.message()).map(substitution::replace).map(s -> {
                     if (DeathChestPlugin.isPlaceholderAPIEnabled()) {
@@ -163,22 +235,22 @@ public class SpawnChestListener implements Listener {
 
         try {
             ThiefProtectionOptions thiefProtectionOptions = config.chestOptions().thiefProtectionOptions();
-            boolean protectedChest = thiefProtectionOptions.enabled() && player.hasPermission(thiefProtectionOptions.permission()) && config.worldChestProtectionFilter().test(lastSafePos.getWorld());
+            boolean protectedChest = thiefProtectionOptions.enabled() && player.hasPermission(thiefProtectionOptions.permission()) && config.worldChestProtectionFilter().test(graveyardLocation.getWorld());
             plugin.debug(1, "Protected chest: %s".formatted(protectedChest));
 
-            PreDeathChestSpawnEvent preSpawn = new PreDeathChestSpawnEvent(player, lastSafePos, protectedChest, createdAt, expireAt, items);
+            PreDeathChestSpawnEvent preSpawn = new PreDeathChestSpawnEvent(player, graveyardLocation, protectedChest, createdAt, expireAt, items);
             Bukkit.getPluginManager().callEvent(preSpawn);
 
             if (preSpawn.isCancelled())
                 return;
 
-            lastSafePos = preSpawn.getLocation();
+            graveyardLocation = preSpawn.getLocation();
             protectedChest = preSpawn.isProtectedChest();
             createdAt = preSpawn.getCreatedAt();
             expireAt = preSpawn.getExpireAt();
             items = preSpawn.getItems();
 
-            DeathChestModel deathChest = plugin.createDeathChest(lastSafePos, createdAt, expireAt, player, protectedChest, items);
+            DeathChestModel deathChest = plugin.createDeathChest(graveyardLocation, createdAt, expireAt, player, protectedChest, items);
 
             DeathChestSpawnEvent deathChestSpawnEvent = new DeathChestSpawnEvent(player, deathChest);
             Bukkit.getPluginManager().callEvent(deathChestSpawnEvent);
